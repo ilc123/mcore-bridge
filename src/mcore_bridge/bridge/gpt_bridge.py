@@ -506,6 +506,8 @@ class GPTBridge:
                 mg_param = deep_getattr(sub_module, param_key)
             if to_mcore:
                 assert mg_param is not None, f'mg_module: {mg_module}, mg_key: {mg_key}'
+                if hf_key not in hf_state_dict:
+                    return
                 hf_weight = hf_state_dict[hf_key].load()
                 if module_key in {
                         'embedding.word_embeddings', 'output_layer'

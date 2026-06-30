@@ -421,6 +421,9 @@ class DeepseekV4Bridge(GPTBridge):
         HF stores a single wo_a.weight of shape [G*R, D].
         GroupedLinear stores per-gemm weight{i} each of shape [R, D].
         """
+        # PP 并行下，某些 rank 不持有该 attn 层，mg_attn 为 None，直接跳过
+        if mg_attn is None or getattr(mg_attn, 'linear_o_group_proj', None) is None:
+            return
         o_groups = self.config.o_groups
         if to_mcore:
             hf_weight = hf_state_dict['wo_a.weight'].load()
@@ -546,6 +549,18 @@ class DeepseekV4Bridge(GPTBridge):
         is_hash_layer = False if mg_mlp is None else mg_mlp.router.is_hash_layer
         is_hash_layer = self._reduce_tensor_pp_group(is_hash_layer, to_mcore)
         if is_hash_layer:
+            # Handle tid2eid shape mismatch: the checkpoint may have been saved
+            # with a different topk (e.g. 6) than the current model config (e.g. 2).
+            # Slice the first `model_topk` columns when loading to mcore.
+            if to_mcore and 'gate.tid2eid' in hf_state_dict:
+                model_topk = mg_mlp.router.tid2eid.shape[1]
+                ckpt_tid2eid = hf_state_dict['gate.tid2eid'].load()
+                ckpt_topk = ckpt_tid2eid.shape[-1]
+                if ckpt_topk > model_topk:
+                    from mcore_bridge.utils.safetensors import LazyTensor
+                    hf_state_dict['gate.tid2eid'] = LazyTensor(
+                        tensor=ckpt_tid2eid[..., :model_topk]
+                    )
             self._set_state_dict(mg_mlp, 'router.tid2eid', hf_state_dict, 'gate.tid2eid', to_mcore)
             kwargs['moe_router_enable_expert_bias'] = False
         super()._set_router(mg_mlp, hf_state_dict, to_mcore, **kwargs)
